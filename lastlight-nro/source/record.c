@@ -186,6 +186,19 @@ static const char *exceptionName(unsigned type) {
     }
 }
 
+// The error code the report was filed with: "  error code 2168-0002".
+static void emitErrorCode(Output *o, const char *record, size_t length) {
+    Reader r = {record, length, 0};
+    char line[512];
+    while (nextLine(&r, line, sizeof line)) {
+        if (!startsWith(line, "  error code ")) continue;
+        char text[64];
+        snprintf(text, sizeof text, "Error code %.9s", line + strlen("  error code "));
+        emit(o, LINE_TEXT, text);
+        return;
+    }
+}
+
 // The exception event of the faulting thread: "  type 4 … thread <ID> exception <type> (…) at <address> svc 0x60" or
 // "… detail <value>".
 static void emitException(Output *o, const char *record, size_t length, const char *thread) {
@@ -211,9 +224,11 @@ static void emitException(Output *o, const char *record, size_t length, const ch
         else if (type == 0) snprintf(text, sizeof text, "%s  instruction %08llx", exceptionName(type), detail & 0xffffffffull);
         else snprintf(text, sizeof text, "%s", exceptionName(type));
         emit(o, LINE_HEADING, text);
+        emitErrorCode(o, record, length);
         return;
     }
     emit(o, LINE_HEADING, "No exception recorded");
+    emitErrorCode(o, record, length);
 }
 
 static void emitFrame(Output *o, const char *line, const Module *modules, int count) {

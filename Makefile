@@ -1,6 +1,6 @@
 # Builds lastlight-creport and the Lastlight app, and lays out what goes on the SD card in build/sd.
 # Both parts carry this version; built on their own, they are "dev".
-export LASTLIGHT_VERSION := 1.0.0
+export LASTLIGHT_VERSION := 1.1.0
 
 all:
 	$(MAKE) -C lastlight-creport

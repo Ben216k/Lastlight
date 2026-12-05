@@ -1,7 +1,8 @@
 // Lastlight: shows the crash reports lastlight-creport files, and saves one to the SD card.
 //
-// lastlight-creport sends each crash as a lastlight-creport.txt attachment on an error report (2999-0036). Lastlight
-// reads only those attachments through erpt:r; a report's other attachments (the system's logs) are never opened.
+// lastlight-creport sends each crash as a lastlight-creport.txt attachment on an error report, and a screenshot when it
+// took one. Lastlight reads only those two through erpt:r; a report's other attachments (the system's logs) are never
+// opened.
 //
 // erpt:r: 0 a report object, 1 the manager, 2 an attachment object. The manager's 0 (u32 kind, out buffer) lists the
 // reports, newest first, 0x70 bytes each after an 8-byte header (the ID at 4, the time written at 0x40); its 6 (report
@@ -25,6 +26,7 @@
 #define MAX_RECORD (1u << 20)
 #define MAX_LINES 256
 #define ATTACHMENT "lastlight-creport.txt"
+#define SCREENSHOT "screenshot"
 #define FOLDER "sdmc:/lastlight"
 
 // The console: 80 columns and 45 rows of 16-pixel characters.
@@ -53,6 +55,8 @@ typedef struct {
     char file_time[24];
     Line *lines;
     int line_count;
+    Id screenshot;
+    bool has_screenshot;
 } Report;
 
 static Report g_reports[MAX_REPORTS];
@@ -61,7 +65,7 @@ static char g_error[96];
 
 // ---- erpt -----------------------------------------------------------------------------------------------------------
 
-// Reads an attachment, whole. NULL if any step fails.
+// Reads a whole attachment. NULL if any step fails.
 static char *readAttachment(Service *erpt, const Id *id, size_t *out_length) {
     Service object;
     if (R_FAILED(serviceDispatch(erpt, 2, .out_num_objects = 1, .out_objects = &object))) return NULL;
@@ -90,8 +94,8 @@ static char *readAttachment(Service *erpt, const Id *id, size_t *out_length) {
     return data;
 }
 
-// A report's lastlight-creport.txt, if it has one.
-static char *readRecord(Service *erpt, Service *manager, const Id *report, size_t *length) {
+// Reads a report's lastlight-creport.txt and notes its screenshot's ID. NULL if it has no record.
+static char *readRecord(Service *erpt, Service *manager, const Id *report, size_t *length, Report *r) {
     static u8 list[0x1000];
     static const u32 sizes[] = {0x58 * 8, 0x1000};
     u32 count = 0, size = 0;
@@ -102,14 +106,21 @@ static char *readRecord(Service *erpt, Service *manager, const Id *report, size_
                                              .buffers = {{list, sizes[k]}})))
             size = sizes[k];
     }
+    const u8 *record = NULL;
+    r->has_screenshot = false;
     for (u32 i = 0; i < count && (i + 1) * ENTRY_SIZE <= size; i++) {
         const u8 *entry = list + i * ENTRY_SIZE;
-        if (memcmp(entry + 0x1C, ATTACHMENT, sizeof ATTACHMENT)) continue;
-        Id id;
-        memcpy(id.id, entry, sizeof id.id);
-        return readAttachment(erpt, &id, length);
+        if (!memcmp(entry + 0x1C, ATTACHMENT, sizeof ATTACHMENT)) {
+            record = entry;
+        } else if (!memcmp(entry + 0x1C, SCREENSHOT, sizeof SCREENSHOT)) {
+            memcpy(r->screenshot.id, entry, sizeof r->screenshot.id);
+            r->has_screenshot = true;
+        }
     }
-    return NULL;
+    if (!record) return NULL;
+    Id id;
+    memcpy(id.id, record, sizeof id.id);
+    return readAttachment(erpt, &id, length);
 }
 
 // ---- what each report is --------------------------------------------------------------------------------------------
@@ -137,7 +148,7 @@ static void fold(const char *in, char *out, size_t size) {
 // content isn't encrypted with a title key, so any installed game's opens from here. (ns's control data calls fail
 // from homebrew.)
 
-// The path and attributes of the control content of a program's application, from the first storage that has it. The
+// Finds the control content's path and attributes for a program's application in the first storage that has it. The
 // update's content meta comes first. A Switch 2 program of a Switch 1 game (a free upgrade, 0x04 at the top) is
 // installed with the Switch 1 application (0x01); a program index other than 0 is a second program (a Switch 2
 // Edition's), whose control content is its own.
@@ -302,7 +313,7 @@ static void loadReports(void) {
         Id id;
         memcpy(id.id, info + 4, sizeof id.id);
         Report *r = &g_reports[g_report_count];
-        if (!(r->text = readRecord(&erpt, &manager, &id, &r->length))) continue;
+        if (!(r->text = readRecord(&erpt, &manager, &id, &r->length, r))) continue;
         memcpy(&r->written, info + 0x40, sizeof r->written);
         const RecordInfo record = recordInfo(r->text, r->length);
         gameName(record.program, r->game, sizeof r->game);
@@ -317,8 +328,27 @@ static void loadReports(void) {
 
 // ---- saving ---------------------------------------------------------------------------------------------------------
 
-// Writes the whole record to sdmc:/lastlight/<time> <game>.txt, with function names demangled. The path, or NULL.
-static const char *save(const Report *r) {
+// The report's screenshot to <path> with .jpg in place of .txt. False if it has none or it couldn't be written.
+static bool saveScreenshot(const Report *r, const char *path) {
+    if (!r->has_screenshot) return false;
+    Service erpt;
+    if (R_FAILED(smGetService(&erpt, "erpt:r"))) return false;
+    size_t length = 0;
+    char *jpeg = readAttachment(&erpt, &r->screenshot, &length);
+    serviceClose(&erpt);
+    if (!jpeg) return false;
+    char jpg[160];
+    snprintf(jpg, sizeof jpg, "%.*s.jpg", (int)strlen(path) - 4, path);
+    FILE *f = fopen(jpg, "wb");
+    bool ok = f && fwrite(jpeg, 1, length, f) == length;
+    if (f && fclose(f)) ok = false;
+    free(jpeg);
+    return ok;
+}
+
+// Writes the whole record to sdmc:/lastlight/<time> <game>.txt, with function names demangled, and the screenshot next
+// to it as .jpg. The record's path, or NULL.
+static const char *save(const Report *r, bool *with_screenshot) {
     static char path[160];
     char game[64];
     snprintf(game, sizeof game, "%s", r->game);
@@ -329,7 +359,9 @@ static const char *save(const Report *r) {
     FILE *f = fopen(path, "wb");
     if (!f) return NULL;
     const bool ok = recordWrite(f, r->text, r->length);
-    return fclose(f) == 0 && ok ? path : NULL;
+    if (fclose(f) || !ok) return NULL;
+    *with_screenshot = saveScreenshot(r, path);
+    return path;
 }
 
 // ---- screen ---------------------------------------------------------------------------------------------------------
@@ -418,9 +450,11 @@ int main(void) {
             dirty = true;
         }
         if (r && (down & HidNpadButton_A)) {
-            const char *path = save(r);
+            bool with_screenshot = false;
+            const char *path = save(r, &with_screenshot);
             status_ok = path != NULL;
-            snprintf(status, sizeof status, path ? "Saved to %s" : "Couldn't save to " FOLDER, path);
+            snprintf(status, sizeof status, path ? "Saved to %s%s" : "Couldn't save to " FOLDER, path,
+                     with_screenshot ? " (and .jpg)" : "");
             dirty = true;
         }
         if (dirty) {
