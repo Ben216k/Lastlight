@@ -3,4 +3,6 @@ build/
 *.nro
 *.nacp
 *.map
+
+# macOS
 .DS_Store
