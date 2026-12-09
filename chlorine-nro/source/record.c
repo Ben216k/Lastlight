@@ -1,9 +1,4 @@
-// Reading a lastlight-creport record into what Lastlight shows.
-//
-// The record is lastlight-creport's text: the crashed process's debug events, its modules ("m<N> <start>-<end> <name>
-// build <ID>"), and each thread, the faulting one first ("thread <ID> (faulting)"), with its PC, LR and backtrace
-// as "m<N>+<offset>" and the function each is in, mangled ("<name>+0x<offset>", or "(past its end)" after it when the
-// address is past that function, in one that isn't exported). Lastlight shows the faulting thread and the modules.
+// Reading a chlorine-creport record into what Chlorine shows: the crash, the faulting thread and the modules.
 #include "record.h"
 
 #include <stdio.h>

@@ -38,11 +38,11 @@ include $(DEVKITPRO)/libounce/switch2_rules
 #   of a homebrew executable (.nro). This is intended to be used for sysmodules.
 #   NACP building is skipped as well.
 #---------------------------------------------------------------------------------
-TARGET		:=	lastlight
-APP_TITLE	:=	Lastlight
-APP_AUTHOR	:=	Ben
-LASTLIGHT_VERSION ?= dev
-APP_VERSION	:=	$(LASTLIGHT_VERSION)
+TARGET		:=	chlorine
+APP_TITLE	:=	Chlorine
+APP_AUTHOR	:=	Ben216k
+CHLORINE_VERSION ?= dev
+APP_VERSION	:=	$(CHLORINE_VERSION)
 BUILD		:=	build
 SOURCES		:=	source
 DATA		:=	data
@@ -57,7 +57,7 @@ ARCH	:=	$(SWITCH2_CPU) -mtp=soft -fPIE
 CFLAGS	:=	-g -Wall -O2 -ffunction-sections \
 			$(ARCH) $(DEFINES)
 
-CFLAGS	+=	$(INCLUDE) -D__SWITCH__ -DLASTLIGHT_VERSION=\"$(APP_VERSION)\"
+CFLAGS	+=	$(INCLUDE) -D__SWITCH__ -DCHLORINE_VERSION=\"$(APP_VERSION)\"
 # Text is cut to fit its buffer on purpose: the screen's lines are 76 columns.
 CFLAGS	+=	-Wno-format-truncation
 

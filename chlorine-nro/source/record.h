@@ -1,4 +1,4 @@
-// Reading a lastlight-creport record into what Lastlight shows.
+// Reading a chlorine-creport record into what Chlorine shows.
 #pragma once
 
 #include <stdbool.h>

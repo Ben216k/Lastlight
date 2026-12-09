@@ -1,7 +1,7 @@
-// Lastlight: shows the crash reports lastlight-creport files, and saves one to the SD card.
+// Chlorine: shows the crash reports chlorine-creport files, and saves one to the SD card.
 //
-// lastlight-creport sends each crash as a lastlight-creport.txt attachment on an error report, and a screenshot when it
-// took one. Lastlight reads only those two through erpt:r; a report's other attachments (the system's logs) are never
+// chlorine-creport sends each crash as a chlorine-creport.txt attachment on an error report, and a screenshot when it
+// took one. Chlorine reads only those two through erpt:r; a report's other attachments (the system's logs) are never
 // opened.
 //
 // erpt:r: 0 a report object, 1 the manager, 2 an attachment object. The manager's 0 (u32 kind, out buffer) lists the
@@ -25,9 +25,10 @@
 #define MAX_REPORTS 64
 #define MAX_RECORD (1u << 20)
 #define MAX_LINES 256
-#define ATTACHMENT "lastlight-creport.txt"
+#define ATTACHMENT "chlorine-creport.txt"
+#define OLD_ATTACHMENT "lastlight-creport.txt"  // before 1.1.1
 #define SCREENSHOT "screenshot"
-#define FOLDER "sdmc:/lastlight"
+#define FOLDER "sdmc:/chlorine"
 
 // The console: 80 columns and 45 rows of 16-pixel characters.
 #define COLUMNS 80
@@ -84,7 +85,7 @@ static char *readAttachment(Service *erpt, const Id *id, size_t *out_length) {
         }
         data[have] = 0;
         *out_length = have;
-        if (!have) {
+        if (have != (u64)size) {
             free(data);
             data = NULL;
         }
@@ -94,7 +95,7 @@ static char *readAttachment(Service *erpt, const Id *id, size_t *out_length) {
     return data;
 }
 
-// Reads a report's lastlight-creport.txt and notes its screenshot's ID. NULL if it has no record.
+// Reads a report's chlorine-creport.txt and notes its screenshot's ID. NULL if it has no record.
 static char *readRecord(Service *erpt, Service *manager, const Id *report, size_t *length, Report *r) {
     static u8 list[0x1000];
     static const u32 sizes[] = {0x58 * 8, 0x1000};
@@ -110,7 +111,8 @@ static char *readRecord(Service *erpt, Service *manager, const Id *report, size_
     r->has_screenshot = false;
     for (u32 i = 0; i < count && (i + 1) * ENTRY_SIZE <= size; i++) {
         const u8 *entry = list + i * ENTRY_SIZE;
-        if (!memcmp(entry + 0x1C, ATTACHMENT, sizeof ATTACHMENT)) {
+        if (!memcmp(entry + 0x1C, ATTACHMENT, sizeof ATTACHMENT) ||
+            !memcmp(entry + 0x1C, OLD_ATTACHMENT, sizeof OLD_ATTACHMENT)) {
             record = entry;
         } else if (!memcmp(entry + 0x1C, SCREENSHOT, sizeof SCREENSHOT)) {
             memcpy(r->screenshot.id, entry, sizeof r->screenshot.id);
@@ -144,14 +146,12 @@ static void fold(const char *in, char *out, size_t size) {
 }
 
 // ---- the game's name --------------------------------------------------------------------------------------------
-// From control.nacp in the game's control content, read through ncm and fsp-srv as the system keeps it: the control
-// content isn't encrypted with a title key, so any installed game's opens from here. (ns's control data calls fail
-// from homebrew.)
+// From control.nacp in the game's control content, read through ncm and fsp-srv: control content isn't encrypted with a
+// title key, so any installed game's opens from here. ns's control data calls fail from homebrew.
 
 // Finds the control content's path and attributes for a program's application in the first storage that has it. The
-// update's content meta comes first. A Switch 2 program of a Switch 1 game (a free upgrade, 0x04 at the top) is
-// installed with the Switch 1 application (0x01); a program index other than 0 is a second program (a Switch 2
-// Edition's), whose control content is its own.
+// update's content meta comes first. A Switch 2 program ID (0x04 at the top) of a Switch 1 game is installed under the
+// Switch 1 application (0x01). A program index other than 0, such as a Switch 2 Edition's, has its own control content.
 static bool findControl(u64 program, char path[FS_MAX_PATH], u8 *attributes) {
     const u8 index = program & 0xFF;
     const u64 base = program - index;
@@ -346,7 +346,7 @@ static bool saveScreenshot(const Report *r, const char *path) {
     return ok;
 }
 
-// Writes the whole record to sdmc:/lastlight/<time> <game>.txt, with function names demangled, and the screenshot next
+// Writes the whole record to sdmc:/chlorine/<time> <game>.txt, with function names demangled, and the screenshot next
 // to it as .jpg. The record's path, or NULL.
 static const char *save(const Report *r, bool *with_screenshot) {
     static char path[160];
@@ -371,7 +371,7 @@ static void at(int row, int column) { printf("\x1b[%d;%dH", row, column + 1); }
 static void draw(int current, int scroll, const char *status, bool status_ok) {
     printf("\x1b[2J");
     at(2, MARGIN);
-    printf(CYAN "Lastlight v" LASTLIGHT_VERSION RESET);
+    printf(CYAN "Chlorine v" CHLORINE_VERSION RESET);
     if (g_error[0]) {
         at(3, MARGIN);
         printf(RED "%s" RESET, g_error);
@@ -411,7 +411,7 @@ int main(void) {
     padInitializeDefault(&pad);
 
     at(2, MARGIN);
-    printf(CYAN "Lastlight v" LASTLIGHT_VERSION RESET);
+    printf(CYAN "Chlorine v" CHLORINE_VERSION RESET);
     at(3, MARGIN);
     printf("Reading crash reports...");
     consoleUpdate(NULL);

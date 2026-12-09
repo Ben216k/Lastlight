@@ -1,25 +1,21 @@
-// lastlight-creport: creport's crash handling, in an rtld served by kaiHEN's LayeredFS code view from
-// sdmc:/kaihen/contents/0400000000000036/exefs/rtld. Loader starts creport here; creport's own main is skipped, since
-// returning into it hangs the whole console. It:
-//   1. finds the crashed process's ID in creport's launch arguments (at least four, the first the ID in decimal).
-//      Loader maps a 0x9000-byte argument region right after the first module's data and BSS, which is this module.
-//      It holds u32 allocated size (0x9000), u32 argument size (the command line with its NUL), and the command line
-//      at 0x20 (e.g. "216 1 1 1"; Switch 1 has it at 8). Its first bytes are recorded either way, and the rest of
-//      creport's memory is searched if it isn't there
+// chlorine-creport: creport's crash handling, in an rtld served by kaiHEN's LayeredFS code view from
+// sdmc:/kaihen/contents/0400000000000036/exefs/rtld. Loader starts creport here, and creport's own main never runs. It:
+//   1. reads the crashed process's ID from creport's launch arguments. Loader maps a 0x9000-byte argument region right
+//      after this module's data and BSS: u32 allocated size, u32 argument size, then the command line at 0x20, such
+//      as "216 1 1 1". The region's first bytes are recorded either way
 //   2. attaches to that process with creport's debug calls and records: the debug events (the process, its threads,
 //      the exception), the crash's details and error code, the dying message, every thread's name, PC, LR and
 //      frame-pointer backtrace, the process's memory map, and the faulting thread's registers, stack, thread-local
 //      region and register-pointed memory
 //   3. closes the debug handle; when the third argument starts with '1' and the process is a game, takes a screenshot
-//   4. sends what it recorded as lastlight-creport.txt, with the screenshot, on a report with creport's error code and
+//   4. sends what it recorded as chlorine-creport.txt, with the screenshot, on a report with creport's error code and
 //      ErrorInfo fields: invisible for games, visible for other programs
-//   5. when the fourth argument starts with '1', asks pgl to end the crashed process (TIPC command 1, TerminateProcess,
-//      with the process ID): a game after the report, other programs before it. Closing the debug handle alone leaves
-//      the game hung. Errors the system handles itself (leftToSystem) are left alone.
-// The faulting thread comes first in the record; return addresses have their pointer-authentication bits stripped.
-// Each thread's PC, LR and backtrace frames are named from their module's symbol table if it has one.
-// If it can't find the ID, it records what it searched and exits: the crashed game then stays as it is until it's
-// closed from HOME.
+//   5. when the fourth argument starts with '1', ends the crashed process through pgl: a game after the report, other
+//      programs before it. Closing the debug handle alone leaves the game hung. Errors the system handles itself
+//      (leftToSystem) are left alone.
+// The faulting thread comes first in the record.
+// If the region has no ID, it records creport's memory map and files that instead: the crashed process then stays as
+// it is until it's closed from HOME.
 //
 // Nothing here uses libnx's runtime: no heap, no mutexes, no TLS variables. IPC goes through libnx's inline CMIF
 // helpers on handles this file opens and closes itself.
@@ -188,11 +184,11 @@ static void readOwnMap(void) {
 
 static bool isDigit(char c) { return c >= '0' && c <= '9'; }
 
-// A launch command line: printable, at least four space-separated words, the first one to twenty digits. Returns the
-// first word's value, or 0.
 static bool g_terminate;   // the fourth argument starts with '1'
 static bool g_screenshot;  // the third argument starts with '1'
 
+// A launch command line: at least four space-separated words, the first one to twenty digits. Returns the first word's
+// value, or 0.
 static u64 parseArguments(const char *s, u32 n) {
     u32 words = 0, digits = 0;
     bool terminate = false, screenshot = false;
@@ -222,12 +218,10 @@ static u64 parseArguments(const char *s, u32 n) {
     return id;
 }
 
-// Searches creport's readable memory, outside its code and this module, for NUL-terminated printable strings that
-// parse as a launch command line. Records each one found (at most 8) and returns the first one's process ID.
 extern const u8 __bss_end__[];
 
-// The argument region after this module's BSS, if the module's last region extends that far.
-static u64 fromArgumentRegion(u64 self_end) {
+// The crashed process's ID from the argument region after this module's BSS, or 0.
+static u64 findCrashedProcess(u64 self_end) {
     const u64 region = ((u64)__bss_end__ + 0xfff) & ~0xfffull;
     put("\nargument region at ");
     hex(region, 16);
@@ -249,44 +243,6 @@ static u64 fromArgumentRegion(u64 self_end) {
     }
     put("\"\n");
     return parseArguments(line, n);
-}
-
-static u64 findCrashedProcess(u64 self, u64 self_end) {
-    const u64 id = fromArgumentRegion(self_end);
-    if (id) return id;
-    put("\nlaunch arguments elsewhere:\n");
-    u64 found = 0;
-    u32 count = 0;
-    for (u32 r = 0; r < g_region_count && count < 8; r++) {
-        const MemoryInfo *m = &g_regions[r];
-        if (m->type == 3 || (m->addr >= self && m->addr < self_end) || !(m->perm & Perm_R) || m->size > 0x400000)
-            continue;
-        const char *p = (const char *)m->addr;
-        u32 start = 0;
-        for (u32 i = 0; i < m->size && count < 8; i++) {
-            const char c = p[i];
-            if (c >= 0x20 && c < 0x7f) continue;
-            const u32 n = i - start;
-            if (c == 0 && n >= 7 && n < 256) {
-                const u64 id = parseArguments(p + start, n);
-                if (id) {
-                    put("  at ");
-                    hex(m->addr + start, 16);
-                    put(": \"");
-                    for (u32 k = 0; k < n; k++) {
-                        const char one[2] = {p[start + k], 0};
-                        put(one);
-                    }
-                    put("\"\n");
-                    if (!found) found = id;
-                    count++;
-                }
-            }
-            start = i + 1;
-        }
-    }
-    if (!count) put("  none found\n");
-    return found;
 }
 
 // ---- the crashed process --------------------------------------------------------------------------------------------
@@ -632,7 +588,7 @@ static bool exportsNnMain(Handle debug, u32 module);
 // Prints each module's range, name, build ID and header page. The name is its SONAME, else its build path, else "main"
 // for the module that exports nnMain (a game's main has no SONAME).
 static void printModules(Handle debug) {
-    put("\nmodules (offsets are from each module's start):\n");
+    put("\nmodules:\n");
     for (u32 i = 0; i < g_module_count; i++) {
         put("  m");
         dec(i);
@@ -655,10 +611,9 @@ static void printModules(Handle debug) {
 
 // ---- symbol names ---------------------------------------------------------------------------------------------------
 // Every address the threads print (PC, LR, backtrace frames) is named from its module's dynamic symbol table: the
-// function symbol with the highest start at or below it. Games export few functions from main, but sdk exports about
-// 23,000 and subsdk modules often hundreds. A frame in a function that isn't exported gets the export before it, marked
-// "(past its end)", when it's within 0x1000 bytes of that export's end; further than that the export says nothing about
-// where the frame is, and the frame gets no name. Names are left mangled.
+// function symbol with the highest start at or below it. A frame in a function that isn't exported gets the export
+// before it, marked "(past its end)", when it's within 0x1000 bytes of that export's end; further than that the export
+// says nothing about where the frame is, and the frame gets no name. Names are left mangled.
 // Addresses are gathered first so each module's table is read only once.
 
 #define MAX_NAMED 1024
@@ -1150,7 +1105,7 @@ static void registerMemory(Handle debug, const ThreadContext *context) {
         }
         w->registers |= 1u << i;
     }
-    if (count) put("  memory at registers (0x20 before each address to 0x60 after):\n");
+    if (count) put("  memory at registers:\n");
     static u8 data[0x400];
     for (u32 k = 0; k < count; k++) {
         const Window *w = &windows[k];
@@ -1274,9 +1229,9 @@ static void readThread(Handle debug, u64 thread, bool full) {
         const u64 tls = tlsOf(thread);
         static u8 ipc[0x100];
         if (tls && R_SUCCEEDED(svcReadDebugProcessMemory(ipc, debug, tls, sizeof ipc))) {
-            put("  ipc buffer (thread-local region at ");
+            put("  ipc buffer at ");
             hex(tls, 16);
-            put("):\n    ");
+            put(":\n    ");
             bytes(ipc, sizeof ipc);
         }
     }
@@ -1435,7 +1390,7 @@ static void report(Handle erpt_handle, const void *jpeg, u64 jpeg_size) {
     if (jpeg_size && submitAttachment(&erpt, screenshot_name, sizeof screenshot_name, jpeg, jpeg_size,
                                       &attachments[count]))
         count++;
-    static const char name[] = "lastlight-creport.txt";
+    static const char name[] = "chlorine-creport.txt";
     if (submitAttachment(&erpt, name, sizeof name, g_text, g_length, &attachments[count])) {
         count++;
         char code[10], program[17];
@@ -1490,12 +1445,12 @@ static u64 moduleEnd(u64 self) {
 void rtld_main(u8 *self, const u64 *dynamic, u64 x0, u64 x1) {
     relocate(self, dynamic);
     readOwnMap();
-    put("lastlight-creport " LASTLIGHT_VERSION "\nx0 ");
+    put("chlorine-creport " CHLORINE_VERSION "\nx0 ");
     hex(x0, 16);
     put(" x1 ");
     hex(x1, 16);
     put("\n");
-    const u64 process = findCrashedProcess((u64)self, moduleEnd((u64)self));
+    const u64 process = findCrashedProcess(moduleEnd((u64)self));
     if (process) {
         put("\ncrashed process ");
         dec(process);
@@ -1527,15 +1482,6 @@ void rtld_main(u8 *self, const u64 *dynamic, u64 x0, u64 x1) {
             put(" ");
             hex(r->perm, 2);
             put("\n");
-            // The start of the stack and thread-local regions, where launch arguments might be.
-            if ((r->type == 0x0b || r->type == 0x0c) && (r->perm & Perm_R)) {
-                put("  first ");
-                bytes((const u8 *)r->addr, r->size < 0x100 ? (u32)r->size : 0x100);
-                if (r->size > 0x100) {
-                    put("  last ");
-                    bytes((const u8 *)(r->addr + r->size - 0x100), 0x100);
-                }
-            }
         }
     }
     if (!g_result) g_result = isGame() ? 0x2a2 : 0x4a2;
@@ -1550,7 +1496,7 @@ void rtld_main(u8 *self, const u64 *dynamic, u64 x0, u64 x1) {
     } else if (isGame()) {
         put("will end process\n");
     } else if (pgl != INVALID_HANDLE) {
-        result("process ended", terminate(pgl, process));  // other programs end before the report
+        result("process ended", terminate(pgl, process));
         pgl = INVALID_HANDLE;
     }
     void *jpeg = NULL;
