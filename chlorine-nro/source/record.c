@@ -95,6 +95,7 @@ static void dropParameters(char *name) {
 
 // What follows an address in the record, as shown: "nn::init::Start+0x58" for "_ZN2nn4init5StartE…+0x58",
 // "after nn::os::…::CreateThread" when it's past that function's end, "svc 0x18" as it is.
+// Names in a saved file are demangled already.
 static void describe(const char *rest, char *out, size_t size) {
     out[0] = 0;
     while (*rest == ' ') rest++;
@@ -103,7 +104,7 @@ static void describe(const char *rest, char *out, size_t size) {
         snprintf(out, size, "%s", rest);
         return;
     }
-    char symbol[512];
+    char symbol[1024];
     snprintf(symbol, sizeof symbol, "%s", rest);
     const bool past = strstr(symbol, " (past its end)") != NULL;
     char *offset = strstr(symbol, "+0x");
@@ -112,7 +113,7 @@ static void describe(const char *rest, char *out, size_t size) {
     if (space) *space = 0;
     int status = -1;
     char *demangled = symbol[0] == '_' && symbol[1] == 'Z' ? __cxa_demangle(symbol, NULL, NULL, &status) : NULL;
-    char name[512];
+    char name[1024];
     snprintf(name, sizeof name, "%s", status == 0 && demangled ? demangled : symbol);
     free(demangled);
     dropParameters(name);
@@ -346,4 +347,25 @@ bool recordWrite(FILE *f, const char *record, size_t length) {
         i = end;
     }
     return true;
+}
+
+// ---- saved files ----------------------------------------------------------------------------------------------------
+
+bool recordIs(const char *text) {
+    return startsWith(text, "chlorine-creport ") || startsWith(text, "lastlight-creport ");
+}
+
+// The length of the part before the crash. Without a crash, that's the whole text.
+static size_t beforeCrash(const char *text, size_t length) {
+    const char *end = strstr(text, "\ncrash: ");
+    if (!end) end = strstr(text, "\nthread ");
+    return end ? (size_t)(end - text) : length;
+}
+
+RecordCopy recordCompare(const char *record, size_t length, const char *file, size_t file_length) {
+    const size_t n = beforeCrash(record, length);
+    if (beforeCrash(file, file_length) != n || memcmp(record, file, n)) return COPY_NONE;
+    const size_t tail = length < 32 ? length : 32;
+    const bool whole = file_length >= tail && !memcmp(record + length - tail, file + file_length - tail, tail);
+    return whole ? COPY_WHOLE : COPY_PARTIAL;
 }

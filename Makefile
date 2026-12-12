@@ -1,6 +1,6 @@
 # Builds chlorine-creport and the Chlorine app, and lays out what goes on the SD card in build/sd.
 # Both parts carry this version; built on their own, they are "dev".
-export CHLORINE_VERSION := 1.1.1
+export CHLORINE_VERSION := 1.2.0
 
 all:
 	$(MAKE) -C chlorine-creport
